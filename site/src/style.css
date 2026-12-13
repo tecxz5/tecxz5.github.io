@@ -563,7 +563,7 @@ body.is-track-instant .presentation-track {
   font-weight: 500;
 }
 
-.about-card__badge--lastfm {
+.about-card__badge--music {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -581,7 +581,7 @@ body.is-track-instant .presentation-track {
   fill: #fff;
 }
 
-.brand-mark--lastfm {
+.brand-mark--music {
   flex-shrink: 0;
 }
 
@@ -635,26 +635,26 @@ body.is-track-instant .presentation-track {
   color: #aaa;
 }
 
-/* Last.fm Live Status Widget */
-.lastfm-status {
+/* Музыкальная карточка */
+.music-status {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
 }
 
-.lastfm-status__label {
+.music-status__label {
   font-family: "Fira Mono", monospace;
   font-size: 11px;
   color: var(--accent);
   text-transform: lowercase;
 }
 
-.about-card--lastfm.is-unavailable .lastfm-status__label {
+.about-card--music.is-unavailable .music-status__label {
   color: #ff5555;
 }
 
-.lastfm-spinner {
+.music-spinner {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -665,16 +665,16 @@ body.is-track-instant .presentation-track {
   user-select: none;
 }
 
-.lastfm-spinner__slash {
+.music-spinner__slash {
   display: block;
   transform-origin: center;
 }
 
-.about-card--lastfm.is-playing .lastfm-spinner__slash {
-  animation: lastfm-slash-spin 0.4s steps(4) infinite;
+.about-card--music.is-playing .music-spinner__slash {
+  animation: music-slash-spin 0.4s steps(4) infinite;
 }
 
-@keyframes lastfm-slash-spin {
+@keyframes music-slash-spin {
   from {
     transform: rotate(0deg);
   }
@@ -683,31 +683,31 @@ body.is-track-instant .presentation-track {
   }
 }
 
-.about-card--lastfm:not(.is-playing) .lastfm-spinner {
+.about-card--music:not(.is-playing) .music-spinner {
   color: #666;
 }
 
-.about-card--lastfm:not(.is-playing) .lastfm-spinner__slash {
+.about-card--music:not(.is-playing) .music-spinner__slash {
   animation: none;
   transform: rotate(90deg);
 }
 
-.about-card--lastfm.is-unavailable .lastfm-spinner {
+.about-card--music.is-unavailable .music-spinner {
   display: none;
 }
 
-.about-card--lastfm {
+.about-card--music {
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
 
-.about-card--lastfm .lastfm-body {
+.about-card--music .music-body {
   margin: auto 0;
   min-width: 0;
 }
 
-.lastfm-body {
+.music-body {
   display: flex;
   align-items: center;
   gap: 14px;
@@ -718,12 +718,12 @@ body.is-track-instant .presentation-track {
   min-width: 0;
 }
 
-.about-card--lastfm:hover .lastfm-body {
+.about-card--music:hover .music-body {
   border-color: rgba(255, 255, 255, 0.22);
   background: rgba(255, 255, 255, 0.05);
 }
 
-.lastfm-cover {
+.music-cover {
   position: relative;
   width: 60px;
   height: 60px;
@@ -733,7 +733,7 @@ body.is-track-instant .presentation-track {
   overflow: hidden;
 }
 
-.lastfm-cover__placeholder {
+.music-cover__placeholder {
   position: absolute;
   top: 0;
   left: 0;
@@ -748,13 +748,13 @@ body.is-track-instant .presentation-track {
 }
 
 /* Placeholder is now an inline SVG <use> icon: shrink viewport to ~30px, tint */
-svg.lastfm-cover__placeholder {
+svg.music-cover__placeholder {
   box-sizing: border-box;
   padding: 15px;
   fill: #555;
 }
 
-.lastfm-cover__img {
+.music-cover__img {
   position: absolute;
   top: 0;
   left: 0;
@@ -764,7 +764,7 @@ svg.lastfm-cover__placeholder {
   display: none;
 }
 
-.lastfm-info {
+.music-info {
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -772,7 +772,7 @@ svg.lastfm-cover__placeholder {
   min-width: 0;
 }
 
-.lastfm-track {
+.music-track {
   font-family: "Martian Mono", monospace;
   font-size: 14px;
   font-weight: 600;
@@ -786,11 +786,11 @@ svg.lastfm-cover__placeholder {
   transition: color 0.2s ease;
 }
 
-.lastfm-track:hover {
+.music-track:hover {
   color: var(--accent);
 }
 
-.lastfm-artist {
+.music-artist {
   margin: 0;
   font-family: "Fira Mono", monospace;
   font-size: 12px;
@@ -800,7 +800,7 @@ svg.lastfm-cover__placeholder {
   text-overflow: ellipsis;
 }
 
-.lastfm-album {
+.music-album {
   margin: 0;
   font-family: "Fira Mono", monospace;
   font-size: 11px;
@@ -814,7 +814,7 @@ svg.lastfm-cover__placeholder {
   margin-top: auto;
 }
 
-.lastfm-link {
+.music-link {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -831,13 +831,13 @@ svg.lastfm-cover__placeholder {
   transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease;
 }
 
-.lastfm-link:hover {
+.music-link:hover {
   background: var(--accent);
   color: #000;
   border-color: var(--accent);
 }
 
-.lastfm-link .material-symbols-outlined {
+.music-link .material-symbols-outlined {
   font-size: 14px;
 }
 
@@ -2000,7 +2000,7 @@ body.is-loaded .loader__section--top {
     margin-bottom: 10px;
   }
 
-  .about-card--lastfm .lastfm-body {
+  .about-card--music .music-body {
     padding: 10px;
     gap: 12px;
   }

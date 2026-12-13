@@ -2278,17 +2278,8 @@ function setupPortfolioDemos() {
 
 setupKeyboardNav();
 setupPortfolioDemos();
-setupLastFmWidget();
+setupMusicWidget();
 initI18n();
-
-// Чистый приоритет «сейчас играет»: stats.fm важнее last.fm.
-// statsCurrent — подготовленный stats.fm-объект (null, если не играет/упал),
-// lastfmState — стейт last.fm (null при ошибке). Возвращает трек для рендера либо null.
-function pickNowPlaying(statsCurrent, lastfmState) {
-  const statsTrack = statsCurrent && statsCurrent.isNowPlaying ? statsCurrent : null;
-  if (statsTrack) return statsTrack;
-  return lastfmState || null;
-}
 
 // Усечение длинных названий по количеству символов (не байтов), по границе слова.
 // Короткие строки возвращаем как есть; '…' добавляем ровно один — только при резке.
@@ -2304,55 +2295,92 @@ function clampName(value, max) {
   return head + '…';
 }
 
-// Форматирование списка исполнителей. Если их несколько — объединяем через запятую.
-// Если передан primaryHint (основной артист из Last.fm) — ставим его первым.
-function formatArtists(artists, primaryHint) {
-  if (!artists) return '';
-  if (typeof artists === 'string') return artists.trim();
-  if (!Array.isArray(artists)) return '';
-  const names = artists
-    .map((a) => (typeof a === 'string' ? a : a?.name))
-    .filter((name) => typeof name === 'string' && name.trim() !== '')
-    .map((name) => name.trim());
-
-  if (names.length === 0) return '';
-  if (names.length === 1) return names[0];
-
-  if (primaryHint) {
-    const hintLower = primaryHint.toLowerCase().trim();
-    const primaryIdx = names.findIndex((n) => n.toLowerCase() === hintLower);
-    if (primaryIdx > 0) {
-      const [primary] = names.splice(primaryIdx, 1);
-      names.unshift(primary);
-    }
-  }
-
-  return names.join(', ');
+async function fetchMusicJson(url) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(4000) });
+  if (!response.ok || response.status === 204) return null;
+  return response.json();
 }
 
-function setupLastFmWidget() {
-  const card = document.getElementById('lastfm-card');
+async function fetchStatsFm() {
+  const data = await fetchMusicJson('https://api.stats.fm/api/v1/users/big_fish_theory/streams/current');
+  const item = data?.item;
+  if (item?.isPlaying !== true || !item.track) return null;
+
+  const { name, artists, albums, externalIds } = item.track;
+  const spotify = externalIds?.spotify?.[0];
+  const appleMusic = externalIds?.appleMusic?.[0];
+  return {
+    isNowPlaying: true,
+    playedAt: Date.now(),
+    spotifyIds: externalIds?.spotify,
+    trackName: name?.trim(),
+    artists: artists?.map(artist => artist?.name?.trim()).filter(Boolean) || [],
+    albumName: albums?.[0]?.name?.trim(),
+    coverUrl: albums?.[0]?.image,
+    trackUrl: spotify ? `https://song.link/s/${spotify}` : appleMusic && `https://song.link/i/${appleMusic}`,
+  };
+}
+
+async function fetchListenBrainz(endpoint) {
+  const data = await fetchMusicJson(`https://api.listenbrainz.org/1/user/tecxz5/${endpoint}`);
+  // playing_now бывает true и при пустом списке.
+  const listen = data?.payload?.listens?.[0];
+  if (!listen?.track_metadata) return null;
+
+  const { track_name, artist_name, release_name, additional_info, mbid_mapping } = listen.track_metadata;
+  const isNowPlaying = endpoint === 'playing-now';
+  const spotifyUrl = additional_info?.spotify_id || additional_info?.origin_url || '';
+  const spotify = spotifyUrl.match(/^https:\/\/open\.spotify\.com\/track\/([a-zA-Z0-9]+)/)?.[1];
+  const { recording_mbid, caa_release_mbid, caa_id } = mbid_mapping || {};
+  return {
+    isNowPlaying,
+    playedAt: isNowPlaying ? Date.now() : listen.listened_at * 1000,
+    spotifyId: spotify,
+    trackName: track_name?.trim(),
+    artistName: artist_name?.trim() || additional_info?.artist_names?.join(', '),
+    primaryArtist: additional_info?.artist_names?.[0]?.trim() || artist_name?.trim(),
+    albumName: release_name?.trim(),
+    trackUrl: spotify ? `https://song.link/s/${spotify}` : recording_mbid && `https://musicbrainz.org/recording/${recording_mbid}`,
+    coverUrl: caa_release_mbid && caa_id && `https://coverartarchive.org/release/${caa_release_mbid}/${caa_id}-250.jpg`,
+  };
+}
+
+function pickNowPlaying(stats, brainz, recent) {
+  if (!stats) return brainz;
+
+  // В stats.fm первый исполнитель не всегда главный. Сверяем только один и тот же трек.
+  const artists = [...stats.artists];
+  for (const listen of [brainz, recent]) {
+    if (!listen?.primaryArtist || artists.length < 2) continue;
+    const matches = listen.spotifyId && stats.spotifyIds?.length
+      ? stats.spotifyIds.includes(listen.spotifyId)
+      : listen.trackName && listen.trackName.toLowerCase() === stats.trackName?.toLowerCase();
+    if (!matches) continue;
+    const index = artists.findIndex(name => name.toLowerCase() === listen.primaryArtist.toLowerCase());
+    if (index < 0) continue;
+    if (index > 0) artists.unshift(artists.splice(index, 1)[0]);
+    break;
+  }
+  return { ...stats, artistName: artists.join(', ') };
+}
+
+function setupMusicWidget() {
+  const card = document.getElementById('music-card');
   if (!card) return;
 
-  const statusLabel = document.getElementById('lastfm-status-label');
-  const trackEl = document.getElementById('lastfm-track');
-  const artistEl = document.getElementById('lastfm-artist');
-  const albumEl = document.getElementById('lastfm-album');
-  const coverImg = document.getElementById('lastfm-cover-img');
-  const coverPlaceholder = document.getElementById('lastfm-cover-placeholder');
+  const statusLabel = document.getElementById('music-status-label');
+  const trackEl = document.getElementById('music-track');
+  const artistEl = document.getElementById('music-artist');
+  const albumEl = document.getElementById('music-album');
+  const coverImg = document.getElementById('music-cover-img');
+  const coverPlaceholder = document.getElementById('music-cover-placeholder');
+  let statsCurrent;
+  let brainzCurrent;
+  let recent;
+  let lastPlayed = null;
 
-  const LASTFM_USER = 'tecxz5';
-  const STATSFM_USER = 'big_fish_theory';
-
-  let currentTrackState = null;
-  let isFailed = false;
-  // stats.fm «сейчас играет»: подготовленный трек или null; key — для дедупа перерисовок
-  let nowPlayingStats = null;
-  let nowPlayingKey = '';
-
-  function formatTimeAgo(uts) {
-    if (!uts) return t('about.recently');
-    const diffSec = Math.max(0, Math.floor(Date.now() / 1000 - Number(uts)));
+  function formatTimeAgo(playedAt) {
+    const diffSec = Math.max(0, Math.floor((Date.now() - playedAt) / 1000));
     if (diffSec < 60) return t('about.justNow');
     const diffMin = Math.floor(diffSec / 60);
     if (diffMin < 60) return t('about.minAgo', diffMin);
@@ -2364,238 +2392,79 @@ function setupLastFmWidget() {
     return t('about.recently');
   }
 
+  function showCover(visible) {
+    coverImg.style.display = visible ? 'block' : 'none';
+    coverPlaceholder.style.display = visible ? 'none' : 'flex';
+  }
+  coverImg.onload = () => showCover(true);
+  coverImg.onerror = () => showCover(false);
+
   function renderWidget() {
-    // stats.fm проверяется до isFailed: играющий stats-трек важнее ошибки last.fm
-    const track = pickNowPlaying(nowPlayingStats, isFailed ? null : currentTrackState);
+    const current = pickNowPlaying(statsCurrent, brainzCurrent, recent);
+    if (!current && [statsCurrent, brainzCurrent, recent].includes(undefined)) return;
 
+    // История приходит с задержкой. На паузе сохраняем более свежий трек.
+    if (current) lastPlayed = { ...current, isNowPlaying: false };
+    else if (recent && (!lastPlayed?.playedAt || recent.playedAt > lastPlayed.playedAt)) lastPlayed = recent;
+    const track = current || lastPlayed;
+    card.classList.toggle('is-unavailable', !track);
+    card.classList.toggle('is-playing', !!track?.isNowPlaying);
     if (!track) {
-      if (!isFailed) return;
-      card.classList.add('is-unavailable');
-      card.classList.remove('is-playing');
-      if (statusLabel) statusLabel.textContent = t('about.offline');
-      if (trackEl) {
-        const fallbackText = t('about.fallbackText');
-        trackEl.textContent = fallbackText;
-        trackEl.href = `https://www.last.fm/user/${LASTFM_USER}`;
-        trackEl.title = fallbackText;
-      }
-      if (artistEl) {
-        artistEl.textContent = t('about.fallbackError');
-        artistEl.title = '';
-      }
-      if (albumEl) {
-        albumEl.textContent = '';
-        albumEl.style.display = 'none';
-      }
-      if (coverImg) {
-        coverImg.removeAttribute('src');
-        coverImg.style.display = 'none';
-      }
-      if (coverPlaceholder) {
-        coverPlaceholder.style.display = 'flex';
-      }
-      return;
+      statusLabel.textContent = t('about.offline');
+    } else if (track.isNowPlaying) {
+      statusLabel.textContent = t('about.nowPlaying');
+    } else {
+      statusLabel.textContent = track.playedAt ? t('about.wasOnline', formatTimeAgo(track.playedAt)) : t('about.lastPlayed');
     }
 
-    const { isNowPlaying, trackName, artistName, rawArtists, albumName, trackUrl, coverUrl, dateUts } = track;
+    const trackName = track ? track.trackName || t('about.noName') : t('about.fallbackText');
+    const artistName = track ? track.artistName || t('about.noArtist') : t('about.fallbackError');
+    const albumName = track?.albumName || '';
+    trackEl.textContent = clampName(trackName, 48);
+    trackEl.title = trackName;
+    if (track?.trackUrl) trackEl.href = track.trackUrl;
+    else trackEl.removeAttribute('href');
+    artistEl.textContent = clampName(artistName, 36);
+    artistEl.title = artistName;
 
-    card.classList.remove('is-unavailable');
-    card.classList.toggle('is-playing', isNowPlaying);
+    // Скрываем дубли, в том числе когда после усечения альбом повторяет начало трека.
+    const albumShown = clampName(albumName, 34);
+    const isPrefix = albumShown.endsWith('…') && trackEl.textContent.startsWith(albumShown.slice(0, -1).trim());
+    const showAlbum = albumName && albumName.toLowerCase() !== trackName.toLowerCase() && !isPrefix;
+    albumEl.textContent = showAlbum ? albumShown : '';
+    albumEl.title = showAlbum ? albumName : '';
+    albumEl.style.display = showAlbum ? 'block' : 'none';
 
-    if (statusLabel) {
-      if (isNowPlaying) {
-        statusLabel.textContent = t('about.nowPlaying');
-      } else if (dateUts) {
-        statusLabel.textContent = t('about.wasOnline', formatTimeAgo(dateUts));
-      } else {
-        statusLabel.textContent = t('about.lastPlayed');
-      }
-    }
-
-    if (trackEl) {
-      trackEl.textContent = clampName(trackName, 48);
-      if (trackUrl) {
-        trackEl.href = trackUrl;
-      } else {
-        // у stats.fm-трека может не быть id — ссылка просто неактивна
-        trackEl.removeAttribute('href');
-      }
-      trackEl.title = trackName;
-    }
-    if (artistEl) {
-      const displayArtist = formatArtists(rawArtists || artistName, currentTrackState?.artistName) || artistName || t('about.noArtist');
-      artistEl.textContent = clampName(displayArtist, 36);
-      artistEl.title = displayArtist;
-    }
-    if (albumEl) {
-      // Схлопываем дубли: сравнение по ПОЛНЫМ названиям (иначе длинные пары трек/альбом
-      // перестанут схлопываться) и по показываемым — обрезанный альбом, который является
-      // началом обрезанного трека, это та же строка за вычетом хвоста.
-      const trackShown = clampName(trackName, 48);
-      const albumShown = clampName(albumName, 34);
-      const albumIsPrefixOfTrack = albumShown.endsWith('…') && trackShown.startsWith(albumShown.slice(0, -1).trim());
-      if (albumName && albumName.toLowerCase() !== trackName.toLowerCase() && !albumIsPrefixOfTrack) {
-        albumEl.textContent = albumShown;
-        albumEl.title = albumName;
-        albumEl.style.display = 'block';
-      } else {
-        albumEl.textContent = '';
-        albumEl.style.display = 'none';
-      }
-    }
-    if (coverImg) {
-      if (coverUrl && !coverUrl.includes('2a96cbd8b46e442fc41c2b86b821562f')) {
-        coverImg.onload = () => {
-          coverImg.style.display = 'block';
-          if (coverPlaceholder) coverPlaceholder.style.display = 'none';
-        };
-        coverImg.onerror = () => {
-          coverImg.style.display = 'none';
-          if (coverPlaceholder) coverPlaceholder.style.display = 'flex';
-        };
-        coverImg.src = coverUrl;
-      } else {
-        coverImg.removeAttribute('src');
-        coverImg.style.display = 'none';
-        if (coverPlaceholder) coverPlaceholder.style.display = 'flex';
-      }
+    const coverUrl = track?.coverUrl || '';
+    if (coverUrl !== (coverImg.getAttribute('src') || '')) {
+      showCover(false);
+      if (coverUrl) coverImg.src = coverUrl;
+      else coverImg.removeAttribute('src');
     }
   }
 
-  function showFallback() {
-    isFailed = true;
-    renderWidget();
-  }
-
-  async function fetchLastFm() {
-    const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 4000);
-
-    try {
-      const apiKey = 'b25b959554ed76058ac220b7b2e0a026';
-      const url = `https://ws.audioscrobbler.com/2.0/?method=user.getrecenttracks&user=${encodeURIComponent(LASTFM_USER)}&api_key=${apiKey}&format=json&limit=1`;
-
-      const response = await fetch(url, { signal: controller.signal });
-      window.clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        showFallback();
-        return;
-      }
-
-      const data = await response.json();
-      if (data?.error) {
-        showFallback();
-        return;
-      }
-
-      const rawTracks = data?.recenttracks?.track;
-      const track = Array.isArray(rawTracks) ? rawTracks[0] : rawTracks;
-
-      if (!track) {
-        showFallback();
-        return;
-      }
-
-      const isNowPlaying = track['@attr']?.nowplaying === 'true';
-      const trackName = (track.name || t('about.noName')).trim();
-      const artistName = (track.artist?.['#text'] || track.artist?.name || t('about.noArtist')).trim();
-      const albumName = (track.album?.['#text'] || '').trim();
-      const trackUrl = track.url || `https://www.last.fm/user/${LASTFM_USER}`;
-      const images = track.image || [];
-      const coverUrl = images.find((img) => img.size === 'extralarge')?.['#text']
-        || images.find((img) => img.size === 'large')?.['#text']
-        || images.find((img) => img.size === 'medium')?.['#text']
-        || images[0]?.['#text']
-        || '';
-
-      isFailed = false;
-      currentTrackState = {
-        isNowPlaying,
-        trackName,
-        artistName,
-        albumName,
-        trackUrl,
-        coverUrl,
-        dateUts: track.date?.uts,
-      };
-
+  // Каждый источник обновляется независимо, чтобы один медленный ответ не блокировал остальные.
+  function poll(load, interval, update) {
+    let pending = false;
+    async function refresh() {
+      if (pending) return;
+      pending = true;
+      const result = await load().catch(() => null);
+      pending = false;
+      update(result);
       renderWidget();
-    } catch {
-      showFallback();
     }
+    window.addEventListener('focus', refresh);
+    window.setInterval(() => {
+      if (!document.hidden) refresh();
+    }, interval);
+    refresh();
   }
 
-  // stats.fm current — первый источник «сейчас играет». При ошибке showFallback()
-  // не зовём: nowPlayingStats=null, и карточка остаётся на last.fm-логике.
-  function setNowPlaying(track, key) {
-    if (key === nowPlayingKey) return; // трек не изменился — DOM не трогаем
-    nowPlayingKey = key;
-    nowPlayingStats = track;
-    renderWidget();
-  }
-
-  async function fetchNowPlaying() {
-    const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 4000);
-
-    try {
-      const url = `https://api.stats.fm/api/v1/users/${encodeURIComponent(STATSFM_USER)}/streams/current`;
-      const response = await fetch(url, {
-        signal: controller.signal,
-        headers: { Accept: 'application/json' },
-      });
-      if (!response.ok) {
-        setNowPlaying(null, '');
-        return;
-      }
-
-      const data = await response.json();
-      const item = data?.item;
-      if (item?.isPlaying !== true || !item.track) {
-        setNowPlaying(null, '');
-        return;
-      }
-
-      const id = item.track.id;
-      const spotifyId = item.track.externalIds?.spotify?.[0];
-      const appleMusicId = item.track.externalIds?.appleMusic?.[0];
-      const trackUrl = spotifyId
-        ? `https://song.link/s/${spotifyId}`
-        : (appleMusicId ? `https://song.link/i/${appleMusicId}` : '');
-      const trackName = (item.track.name || t('about.noName')).trim();
-      const rawArtists = item.track.artists;
-      const initialArtist = formatArtists(rawArtists, currentTrackState?.artistName) || t('about.noArtist');
-      const track = {
-        isNowPlaying: true,
-        trackName,
-        artistName: initialArtist,
-        rawArtists,
-        albumName: (item.track.albums?.[0]?.name || '').trim(),
-        coverUrl: (item.track.albums?.[0]?.image || '').trim(),
-        trackUrl,
-        dateUts: null,
-      };
-      setNowPlaying(track, `${spotifyId ?? id ?? ''}|${trackName}|${initialArtist}`);
-    } catch {
-      setNowPlaying(null, '');
-    } finally {
-      window.clearTimeout(timeoutId);
-    }
-  }
-
-  window.addEventListener('site-language-change', () => {
-    renderWidget();
-  });
-
-  fetchLastFm();
-  window.addEventListener('focus', fetchLastFm);
-  window.setInterval(fetchLastFm, 30000);
-
-  // «сейчас играет»: stats.fm поллим отдельно и чаще (last.fm-поллинг не ускоряем)
-  fetchNowPlaying();
-  window.addEventListener('focus', fetchNowPlaying);
-  window.setInterval(fetchNowPlaying, 10000);
+  window.addEventListener('site-language-change', renderWidget);
+  poll(fetchStatsFm, 10000, value => { statsCurrent = value; });
+  poll(() => fetchListenBrainz('playing-now'), 30000, value => { brainzCurrent = value; });
+  poll(() => fetchListenBrainz('listens?count=1'), 30000, value => { recent = value; });
 }
 
 const topSection = document.querySelector('#top');
