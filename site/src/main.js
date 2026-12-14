@@ -2364,10 +2364,46 @@ function pickNowPlaying(stats, brainz, recent) {
   return { ...stats, artistName: artists.join(', ') };
 }
 
+function sameMusicTrack(a, b) {
+  const idsA = a.spotifyIds || (a.spotifyId ? [a.spotifyId] : []);
+  const idsB = b.spotifyIds || (b.spotifyId ? [b.spotifyId] : []);
+  if (idsA.length && idsB.length) return idsA.some(id => idsB.includes(id));
+  if (a.trackUrl && a.trackUrl === b.trackUrl) return true;
+  const artists = track => (track.artists || [track.artistName]).slice().sort().join(', ').toLowerCase();
+  return a.trackName?.toLowerCase() === b.trackName?.toLowerCase() && artists(a) === artists(b);
+}
+
+// Две половины одного переворота: новую обложку раскрываем с противоположной стороны.
+async function animateMusicSide(cover, info, entering) {
+  const timing = {
+    duration: entering ? 320 : 240,
+    direction: entering ? 'reverse' : 'normal',
+    fill: 'both',
+  };
+  const flip = cover.animate({
+    transform: [
+      'perspective(240px) rotateY(0deg) scale(1)',
+      `perspective(240px) rotateY(${entering ? -90 : 90}deg) scale(0.94)`,
+    ],
+  }, { ...timing, easing: 'cubic-bezier(0.45, 0, 0.75, 0.45)' });
+  const dissolve = info.animate({
+    filter: ['blur(0px)', 'blur(6px)'],
+    opacity: [1, 0],
+    transform: ['translateY(0)', `translateY(${entering ? 3 : -3}px)`],
+  }, { ...timing, easing: 'ease-in' });
+
+  await Promise.allSettled([flip.finished, dissolve.finished]);
+  flip.cancel();
+  dissolve.cancel();
+}
+
 function setupMusicWidget() {
   const card = document.getElementById('music-card');
   if (!card) return;
 
+  const cover = card.querySelector('.music-cover');
+  const info = card.querySelector('.music-info');
+  const motion = window.matchMedia('(prefers-reduced-motion: no-preference)');
   const statusLabel = document.getElementById('music-status-label');
   const trackEl = document.getElementById('music-track');
   const artistEl = document.getElementById('music-artist');
@@ -2378,6 +2414,9 @@ function setupMusicWidget() {
   let brainzCurrent;
   let recent;
   let lastPlayed = null;
+  let displayedTrack;
+  let nextTrack;
+  let switching = false;
 
   function formatTimeAgo(playedAt) {
     const diffSec = Math.max(0, Math.floor((Date.now() - playedAt) / 1000));
@@ -2399,14 +2438,77 @@ function setupMusicWidget() {
   coverImg.onload = () => showCover(true);
   coverImg.onerror = () => showCover(false);
 
-  function renderWidget() {
+  // Не начинаем переход, пока новая обложка не загрузилась или не отвалилась.
+  function preloadCover(url) {
+    if (!url) return Promise.resolve(false);
+    return new Promise(resolve => {
+      const image = new Image();
+      let settled = false;
+      const timeout = window.setTimeout(() => settle(false), 4000);
+      const settle = loaded => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeout);
+        image.onload = null;
+        image.onerror = null;
+        resolve(loaded);
+      };
+      image.onload = () => settle(true);
+      image.onerror = () => settle(false);
+      image.src = url;
+      if (image.complete) settle(image.naturalWidth > 0);
+    });
+  }
+
+  async function preloadLatestCover() {
+    let preparedTrack = nextTrack;
+    while (preparedTrack) {
+      await preloadCover(preparedTrack.coverUrl);
+      if (preparedTrack === nextTrack) return preparedTrack;
+      preparedTrack = nextTrack;
+    }
+    return null;
+  }
+
+  function canAnimateTrack() {
+    return loaderHidden && !document.hidden && resolveCurrentHash() === '#about' && motion.matches && !!cover.animate;
+  }
+
+  async function renderWidget() {
     const current = pickNowPlaying(statsCurrent, brainzCurrent, recent);
     if (!current && [statsCurrent, brainzCurrent, recent].includes(undefined)) return;
 
     // История приходит с задержкой. На паузе сохраняем более свежий трек.
     if (current) lastPlayed = { ...current, isNowPlaying: false };
     else if (recent && (!lastPlayed?.playedAt || recent.playedAt > lastPlayed.playedAt)) lastPlayed = recent;
-    const track = current || lastPlayed;
+    nextTrack = current || lastPlayed;
+    if (switching) return;
+    if (!displayedTrack || !nextTrack || sameMusicTrack(displayedTrack, nextTrack) || !canAnimateTrack()) {
+      displayTrack(nextTrack);
+      return;
+    }
+
+    switching = true;
+    try {
+      // Если во время загрузки пришёл ещё один трек, готовим уже его обложку.
+      await preloadLatestCover();
+      if (!canAnimateTrack()) {
+        displayTrack(nextTrack);
+        return;
+      }
+      await animateMusicSide(cover, info, false);
+      // Пока обложка стоит ребром, подставляем самый свежий ответ обоих сервисов.
+      const preparedTrack = await preloadLatestCover();
+      displayTrack(preparedTrack || nextTrack);
+      if (canAnimateTrack()) await animateMusicSide(cover, info, true);
+    } finally {
+      switching = false;
+    }
+    if (displayedTrack !== nextTrack) renderWidget();
+  }
+
+  function displayTrack(track) {
+    displayedTrack = track;
     card.classList.toggle('is-unavailable', !track);
     card.classList.toggle('is-playing', !!track?.isNowPlaying);
     if (!track) {
@@ -2461,7 +2563,9 @@ function setupMusicWidget() {
     refresh();
   }
 
-  window.addEventListener('site-language-change', renderWidget);
+  window.addEventListener('site-language-change', () => {
+    if (displayedTrack !== undefined) displayTrack(displayedTrack);
+  });
   poll(fetchStatsFm, 10000, value => { statsCurrent = value; });
   poll(() => fetchListenBrainz('playing-now'), 30000, value => { brainzCurrent = value; });
   poll(() => fetchListenBrainz('listens?count=1'), 30000, value => { recent = value; });

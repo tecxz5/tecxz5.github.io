@@ -25,13 +25,16 @@ const history = {
   },
 };
 
-async function openWidget(t, responses) {
+async function openWidget(t, responses, hash = '', options = {}) {
   const page = await browser.newPage({ locale: 'ru-RU', viewport: { width: 390, height: 844 } });
   t.after(() => page.close());
   const requests = [];
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
     if (url.hostname === '127.0.0.1') return route.continue();
+    if (route.request().resourceType() === 'image' && options.handleImage) {
+      return options.handleImage(route, url);
+    }
     if (route.request().resourceType() !== 'fetch') return route.abort();
     requests.push(url.hostname + url.pathname);
     if (url.href === 'https://api.stats.fm/api/v1/users/big_fish_theory/streams/current') {
@@ -48,7 +51,7 @@ async function openWidget(t, responses) {
     }
     return route.abort();
   });
-  await page.goto(server.resolvedUrls.local[0]);
+  await page.goto(server.resolvedUrls.local[0] + hash);
   const card = page.locator('#music-card');
   await page.waitForFunction(() => document.getElementById('music-track').title, null, { timeout: 5000 });
   return { page, card, requests };
@@ -130,4 +133,168 @@ test('stats.fm задаёт трек, ListenBrainz уточняет главно
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await page.waitForFunction(() => document.getElementById('music-artist').title.startsWith('Internet Girl,'), null, { timeout: 3000 });
   assert.equal(await card.locator('#music-artist').getAttribute('title'), 'Internet Girl, 4TUNAT, Godly the Ruler');
+});
+
+// Останавливаем обе анимации на одном кадре, не привязываясь к частоте экрана.
+async function transitionFrame(page, title, fraction) {
+  return page.waitForFunction(({ title, fraction }) => {
+    const cover = document.querySelector('.music-cover');
+    const info = document.querySelector('.music-info');
+    const track = document.getElementById('music-track');
+    const animations = [...cover.getAnimations(), ...info.getAnimations()];
+    if (track.title !== title || animations.length !== 2) return false;
+    for (const animation of animations) {
+      animation.pause();
+      animation.currentTime = animation.effect.getTiming().duration * fraction;
+    }
+    const matrix = new DOMMatrix(getComputedStyle(cover).transform);
+    const text = getComputedStyle(info);
+    return {
+      turn: matrix.m13, width: cover.getBoundingClientRect().width,
+      blur: parseFloat(text.filter.slice(5)), opacity: Number(text.opacity),
+      artist: document.getElementById('music-artist').textContent,
+      album: document.getElementById('music-album').textContent,
+      href: track.href, image: document.getElementById('music-cover-img').src,
+    };
+  }, { title, fraction }, { timeout: 3000 }).then(handle => handle.jsonValue());
+}
+
+test('Обложка переворачивается справа налево, а текст уходит в размытие и проявляется с новым треком', async t => {
+  const responses = { current: null, playing: [], recent: [history] };
+  const { page, card } = await openWidget(t, responses, '#about');
+  await page.waitForSelector('#loader', { state: 'detached' });
+  const body = card.locator('.music-body');
+  const initialBox = await body.boundingBox();
+  const image = 'https://i.scdn.co/image/ab67616d0000b2739381559182855f08996018ee';
+  responses.current = { isPlaying: true, track: {
+    name: 'nice', artists: [{ name: '2hollis' }], albums: [{ name: 'star', image }],
+    externalIds: { spotify: ['5QD9PUqyVz8syPaZL4HAbB'] },
+  } };
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  const outgoing = await transitionFrame(page, 'Trophy', 0.7);
+  assert.match(outgoing.image, /coverartarchive/);
+  assert.equal(outgoing.artist, 'Charli xcx');
+  assert.ok(outgoing.blur > 1 && outgoing.opacity < 1 && outgoing.opacity > 0);
+  const edge = await transitionFrame(page, 'Trophy', 0.99);
+  assert.ok(edge.width < 5 && edge.blur > outgoing.blur && edge.opacity < 0.05);
+  await body.evaluate(el => el.getAnimations({ subtree: true }).forEach(a => a.finish()));
+  const incoming = await transitionFrame(page, 'nice', 0.2);
+  assert.ok(outgoing.turn < 0 && incoming.turn > 0, 'Обложка должна переворачиваться справа налево');
+  assert.ok(incoming.blur > 1 && incoming.opacity > 0 && incoming.opacity < 1);
+  assert.equal(incoming.artist, '2hollis');
+  assert.equal(incoming.album, 'star');
+  assert.equal(incoming.href, 'https://song.link/s/5QD9PUqyVz8syPaZL4HAbB');
+  assert.equal(incoming.image, image);
+  assert.deepEqual(await body.boundingBox(), initialBox);
+  await body.evaluate(el => el.getAnimations({ subtree: true }).forEach(a => a.play()));
+  await page.waitForFunction(() => !document.querySelector('.music-body').getAnimations({ subtree: true }).length);
+  assert.equal(await card.locator('.music-cover').evaluate(el => getComputedStyle(el).transform), 'none');
+  assert.equal(await card.locator('.music-info').evaluate(el => getComputedStyle(el).filter), 'none');
+  assert.equal(await card.locator('.music-info').evaluate(el => getComputedStyle(el).opacity), '1');
+});
+
+test('Ждёт загрузки новой обложки перед переходом', async t => {
+  let releaseCover;
+  const coverReleased = new Promise(resolve => { releaseCover = resolve; });
+  const image = 'https://i.scdn.co/image/wait-for-cover';
+  const responses = { current: null, playing: [], recent: [history] };
+  const { page, card } = await openWidget(t, responses, '#about', {
+    handleImage: async (route, url) => {
+      if (url.href !== image) return route.abort();
+      await coverReleased;
+      return route.fulfill({
+        contentType: 'image/svg+xml',
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><rect width="120" height="120" fill="#cedb1a"/></svg>',
+      });
+    },
+  });
+  await page.waitForSelector('#loader', { state: 'detached' });
+  responses.current = { isPlaying: true, track: {
+    name: 'nice', artists: [{ name: '2hollis' }], albums: [{ name: 'star', image }],
+    externalIds: { spotify: ['5QD9PUqyVz8syPaZL4HAbB'] },
+  } };
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForRequest(image);
+  await page.waitForTimeout(260);
+  assert.equal(await card.locator('#music-track').getAttribute('title'), 'Trophy');
+  assert.equal(await card.locator('.music-body').evaluate(el => el.getAnimations({ subtree: true }).length), 0);
+  releaseCover();
+  await page.waitForFunction(() => document.getElementById('music-track').title === 'nice', null, { timeout: 3000 });
+  assert.ok(await card.locator('#music-cover-img').evaluate(el => el.naturalWidth > 0));
+});
+
+test('Не запускает переход, если reduced motion включили во время загрузки обложки', async t => {
+  let releaseCover;
+  const coverReleased = new Promise(resolve => { releaseCover = resolve; });
+  const image = 'https://i.scdn.co/image/reduced-motion-during-preload';
+  const responses = { current: null, playing: [], recent: [history] };
+  const { page, card } = await openWidget(t, responses, '#about', {
+    handleImage: async (route, url) => {
+      if (url.href !== image) return route.abort();
+      await coverReleased;
+      return route.fulfill({
+        contentType: 'image/svg+xml',
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><rect width="120" height="120" fill="#cedb1a"/></svg>',
+      });
+    },
+  });
+  await page.waitForSelector('#loader', { state: 'detached' });
+  responses.current = { isPlaying: true, track: {
+    name: 'nice', artists: [{ name: '2hollis' }], albums: [{ name: 'star', image }],
+    externalIds: { spotify: ['5QD9PUqyVz8syPaZL4HAbB'] },
+  } };
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForRequest(image);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.evaluate(() => {
+    window.musicAnimationCount = 0;
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (...args) {
+      window.musicAnimationCount += 1;
+      return animate.apply(this, args);
+    };
+  });
+  releaseCover();
+  await page.waitForFunction(() => document.getElementById('music-track').title === 'nice', null, { timeout: 3000 });
+  assert.equal(await page.evaluate(() => window.musicAnimationCount), 0);
+  assert.equal(await card.locator('.music-body').evaluate(el => el.getAnimations({ subtree: true }).length), 0);
+  assert.equal(await card.locator('.music-cover').evaluate(el => getComputedStyle(el).transform), 'none');
+  assert.equal(await card.locator('.music-info').evaluate(el => getComputedStyle(el).filter), 'none');
+});
+
+test('Показывается последний трек после нескольких обновлений во время перехода', async t => {
+  const responses = { current: null, playing: [], recent: [history] };
+  const { page, card } = await openWidget(t, responses, '#about');
+  await page.waitForSelector('#loader', { state: 'detached' });
+  const live = (name, artist, spotify, image) => ({ isPlaying: true, track: {
+    name, artists: [{ name: artist }], albums: [{ name: `${name} album`, image }],
+    externalIds: { spotify: [spotify] },
+  } });
+  responses.current = live('middle', 'Middle artist', 'middleSpotifyID', 'https://i.scdn.co/image/middle');
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForFunction(() => document.querySelector('.music-cover').getAnimations().length, null, { timeout: 2500 });
+  const target = live('latest', 'Latest artist', 'latestSpotifyID', 'https://i.scdn.co/image/latest');
+  responses.current = target;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForFunction(() => document.getElementById('music-track').title === 'latest', null, { timeout: 3000 });
+  await page.waitForFunction(() => !document.querySelector('.music-body').getAnimations({ subtree: true }).length, null, { timeout: 2000 });
+  assert.equal(await card.locator('#music-artist').getAttribute('title'), 'Latest artist');
+  assert.equal(await card.locator('#music-album').getAttribute('title'), 'latest album');
+  assert.equal(await card.locator('#music-track').getAttribute('href'), 'https://song.link/s/latestSpotifyID');
+  assert.equal(await card.locator('#music-cover-img').getAttribute('src'), target.track.albums[0].image);
+  assert.doesNotMatch(await card.locator('#music-track').getAttribute('title'), /middle/);
+});
+
+test('Соблюдает reduced motion при смене трека', async t => {
+  const responses = { current: null, playing: [], recent: [history] };
+  const { page, card } = await openWidget(t, responses, '#about');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.waitForSelector('#loader', { state: 'detached' });
+  responses.current = { isPlaying: true, track: {
+    name: 'nice', artists: [{ name: '2hollis' }], albums: [{ name: 'star' }],
+    externalIds: { spotify: ['5QD9PUqyVz8syPaZL4HAbB'] },
+  } };
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForFunction(() => document.getElementById('music-track').title === 'nice', null, { timeout: 1200 });
+  assert.equal(await card.locator('.music-body').evaluate(el => el.getAnimations({ subtree: true }).length), 0);
 });
